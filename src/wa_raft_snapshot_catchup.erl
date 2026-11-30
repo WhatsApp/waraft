@@ -43,6 +43,7 @@ local RAFT partitions.
     init_tables/0
 ]).
 
+-include_lib("eqwalizer/include/eqwalizer.hrl").
 -include_lib("wa_raft/include/wa_raft.hrl").
 -include_lib("wa_raft/include/wa_raft_logger.hrl").
 
@@ -132,7 +133,7 @@ init_tables() ->
 -spec handle_call(Request :: call(), From :: gen_server:from(), State :: #state{}) -> {noreply, #state{}} | {reply, term(), #state{}}.
 handle_call(?WHICH_TRANSPORTS, _From, #state{transports = Transports} = State) ->
     {reply, [ID || _ := #transport{id = ID} <- Transports], State};
-handle_call(Request, From, #state{} = State) ->
+handle_call(Request = ?DYN, From, #state{} = State) ->
     ?RAFT_LOG_NOTICE("received unrecognized call ~P from ~0p", [Request, 25, From]),
     {noreply, State}.
 
@@ -192,7 +193,7 @@ handle_cast(?CATCHUP(App, Name, Node, Table, Partition, Witness), State0) ->
         {false, State1} ->
             {noreply, State1}
     end;
-handle_cast(Request, #state{} = State) ->
+handle_cast(Request = ?DYN, #state{} = State) ->
     ?RAFT_LOG_NOTICE("received unrecognized cast ~P", [Request, 25]),
     {noreply, State}.
 

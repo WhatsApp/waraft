@@ -93,6 +93,7 @@
     precheck_meta/0
 ]).
 
+-include_lib("eqwalizer/include/eqwalizer.hrl").
 -include_lib("kernel/include/file.hrl").
 -include_lib("wa_raft/include/wa_raft.hrl").
 -include_lib("wa_raft/include/wa_raft_logger.hrl").
@@ -968,7 +969,7 @@ handle_call({cancel, ID, Reason}, _, State) ->
         {true, NewState}  -> {reply, ok, NewState};
         {false, NewState} -> {reply, {error, not_found}, NewState}
     end;
-handle_call(Request, From, #state{} = State) ->
+handle_call(Request = ?DYN, From, #state{} = State) ->
     ?RAFT_LOG_WARNING("received unrecognized call ~0P from ~0p", [Request, 20, From]),
     {reply, {error, unsupported}, State}.
 
@@ -984,7 +985,7 @@ handle_cast({complete, ID, FileID, Status}, State) ->
     Handled orelse
         ?RAFT_LOG_WARNING("for transport ~0p, file ~0p completed twice or is missing file or transport record", [ID, FileID]),
     {noreply, NewState};
-handle_cast(Request, State) ->
+handle_cast(Request = ?DYN, State) ->
     ?RAFT_LOG_NOTICE("received unrecognized cast ~0P", [Request, 20]),
     {noreply, State}.
 
@@ -1108,7 +1109,7 @@ add_pending_notify(ID, From, #state{pending_notify = PendingNotify} = State) ->
 -spec transport_module(Meta :: meta() | precheck_meta()) -> module().
 transport_module(#{table := Table, partition := Partition}) ->
     wa_raft_transport:registered_module(Table, Partition);
-transport_module(_Meta) ->
+transport_module(_Meta = ?DYN) ->
     ?RAFT_DEFAULT_TRANSPORT_MODULE.
 
 %% Check whether this node is below its limit for concurrent incoming snapshot

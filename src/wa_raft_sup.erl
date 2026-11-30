@@ -56,6 +56,7 @@ shutdown.
     init/1
 ]).
 
+-include_lib("eqwalizer/include/eqwalizer.hrl").
 -include_lib("wa_raft/include/wa_raft.hrl").
 
 %% Options for RAFT client applications
@@ -80,7 +81,7 @@ child_spec(Specs) ->
 -spec child_spec(Application :: atom(), Specs :: [wa_raft:args()]) -> supervisor:child_spec().
 child_spec(Application, RaftArgs) when is_list(RaftArgs) ->
     child_spec(Application, RaftArgs, #{});
-child_spec(RaftArgs, Options) ->
+child_spec(RaftArgs = ?DYN, Options = ?DYN) ->
     {ok, Application} = application:get_application(),
     child_spec(Application, RaftArgs, Options).
 

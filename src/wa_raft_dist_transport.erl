@@ -38,6 +38,7 @@ This module implements the transport interface using Erlang distribution.
     terminate/2
 ]).
 
+-include_lib("eqwalizer/include/eqwalizer.hrl").
 -include_lib("wa_raft/include/wa_raft.hrl").
 -include_lib("wa_raft/include/wa_raft_logger.hrl").
 
@@ -205,7 +206,7 @@ handle_call({chunk, ID, FileID, Offset, Data}, _From, #receiver_state{} = State0
             {{open_failed, Reason}, State1}
     end,
     {reply, Reply, NewState};
-handle_call(Request, From, #receiver_state{} = State) ->
+handle_call(Request = ?DYN, From, #receiver_state{} = State) ->
     ?RAFT_LOG_NOTICE("wa_raft_dist_transport got unrecognized call ~p from ~p", [Request, From]),
     {noreply, State}.
 
@@ -224,7 +225,7 @@ handle_cast({complete, ID, FileID}, #receiver_state{} = State0) ->
             ),
             {noreply, State1}
     end;
-handle_cast(Request, #receiver_state{} = State) ->
+handle_cast(Request = ?DYN, #receiver_state{} = State) ->
     ?RAFT_LOG_NOTICE("wa_raft_dist_transport got unrecognized cast ~p", [Request]),
     {noreply, State}.
 

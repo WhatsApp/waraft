@@ -94,6 +94,7 @@ required by specific log implementations.
     view/0
 ]).
 
+-include_lib("eqwalizer/include/eqwalizer.hrl").
 -include_lib("wa_raft/include/wa_raft.hrl").
 -include_lib("wa_raft/include/wa_raft_logger.hrl").
 
@@ -925,7 +926,7 @@ handle_call({truncate, Index, View}, _From, State) ->
         {error, Reason} ->
             {reply, {error, Reason}, State}
     end;
-handle_call(Request, From, #log_state{log = Log} = State) ->
+handle_call(Request = ?DYN, From, #log_state{log = Log} = State) ->
     ?RAFT_LOG_NOTICE("[~p] got unrecognized call ~p from ~p", [log_name(Log), Request, From]),
     {noreply, State}.
 
@@ -944,7 +945,7 @@ handle_cast({trim, Index}, #log_state{log = Log} = State) ->
             ?RAFT_LOG_WARNING("[~p] failed to trim log due to ~p", [log_name(Log), Reason]),
             {noreply, State}
     end;
-handle_cast(Request, #log_state{log = Log} = State) ->
+handle_cast(Request = ?DYN, #log_state{log = Log} = State) ->
     ?RAFT_LOG_NOTICE("[~p] got unrecognized cast ~p", [log_name(Log), Request]),
     {noreply, State}.
 

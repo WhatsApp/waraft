@@ -177,6 +177,7 @@ implement a replicated state machine in a distributed cluster.
 
 %%------------------------------------------------------------------------------
 
+-include_lib("eqwalizer/include/eqwalizer.hrl").
 -include_lib("wa_raft/include/wa_raft.hrl").
 -include_lib("wa_raft/include/wa_raft_logger.hrl").
 -include_lib("wa_raft/include/wa_raft_rpc.hrl").
@@ -856,7 +857,7 @@ protocol() ->
 
 handle_rpc(Type, ?RAFT_NAMED_RPC(Procedure, Term, SenderName, SenderNode, Payload) = Event, State, #raft_state{} = Data) ->
     handle_rpc_impl(Type, Event, Procedure, Term, #raft_identity{name = SenderName, node = SenderNode}, Payload, State, Data);
-handle_rpc(_, RPC, State, #raft_state{table = Table} = Data) ->
+handle_rpc(_, RPC = ?DYN, State, #raft_state{table = Table} = Data) ->
     ?RAFT_COUNT(Table, {'rpc.unrecognized', State}),
     ?SERVER_LOG_NOTICE(State, Data, "receives unknown RPC format ~0P", [RPC, 20]),
     keep_state_and_data.

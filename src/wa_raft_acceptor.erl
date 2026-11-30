@@ -74,6 +74,7 @@ This module implements the front-end process for accepting commits / reads
     commit_result/0
 ]).
 
+-include_lib("eqwalizer/include/eqwalizer.hrl").
 -include_lib("wa_raft/include/wa_raft.hrl").
 -include_lib("wa_raft/include/wa_raft_logger.hrl").
 
@@ -341,7 +342,7 @@ handle_cast(?COMMIT_ASYNC_REQUEST(From, Op, Priority), State) ->
     Result = commit_impl(From, Op, Priority, State),
     Result =/= continue andalso gen_server:reply(From, Result),
     {noreply, State};
-handle_cast(Request, #state{name = Name} = State) ->
+handle_cast(Request = ?DYN, #state{name = Name} = State) ->
     ?RAFT_LOG_ERROR("Acceptor[~0p] received unexpected cast ~0P.", [Name, Request, 30]),
     {noreply, State}.
 
