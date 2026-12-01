@@ -268,7 +268,6 @@
 %% Minimum signed value allowed in atomics field
 -define(EMPTY_TIMESTAMP, -16#8000000000000000).
 
--define(MAY_ACCEPT(Witness), {may_accept, Witness}).
 -define(MAY_ACCEPT_META(Meta), {may_accept_meta, Meta}).
 
 %%% ------------------------------------------------------------------------
@@ -854,7 +853,6 @@ init(_) ->
     when
         Request ::
             {may_accept_meta, Meta :: precheck_meta()} |
-            {may_accept, Witness :: boolean()} |
             {start, Peer :: node(), Meta :: meta(), Root :: string()} |
             {start_wait, Peer :: node(), Meta :: meta(), Root :: string()} |
             {transport, ID :: transport_id(), Peer :: node(), Module :: module(), Meta :: meta(), Files :: [{file_id(), RelPath :: string(), Size :: integer()}]} |
@@ -874,9 +872,6 @@ handle_call(?MAY_ACCEPT_META(#{table := Table, witness := Witness, incoming_byte
             Throttled
     end,
     {reply, Reply, State};
-% TODO(T298806767): remove once every sender passes precheck_meta()
-handle_call(?MAY_ACCEPT(Witness), _From, State) ->
-    {reply, check_capacity(Witness, State), State};
 handle_call({start, Peer, Meta, Root}, _From, State) ->
     {Result, NewState} = handle_transport_start(undefined, Peer, Meta, Root, State),
     {reply, Result, NewState};

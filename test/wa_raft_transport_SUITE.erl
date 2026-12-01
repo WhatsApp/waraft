@@ -22,8 +22,7 @@
     worker_failures/1,
     worker_shutdown/1,
     may_accept/1,
-    may_accept_asks_transport_provider/1,
-    may_accept_from_trunk_follower/1
+    may_accept_asks_transport_provider/1
 ]).
 
 %% Transport provider behavior callbacks
@@ -58,8 +57,7 @@ groups() ->
             worker_failures,
             worker_shutdown,
             may_accept,
-            may_accept_asks_transport_provider,
-            may_accept_from_trunk_follower
+            may_accept_asks_transport_provider
         ]}
     ].
 
@@ -238,10 +236,6 @@ may_accept_asks_transport_provider(_Config) ->
         ok = application:set_env(wa_raft, transport_accept_test_reply, ok),
         ?assertEqual(ok, wa_raft_transport:may_accept(node(), ?PRECHECK_META(false), 1000)),
         ?assertEqual({transport_accept, ?PRECHECK_META(false), ?INCOMING_BYTES}, receive_message()),
-        % A sender that predates precheck_meta() still gets a capacity-only answer.
-        ok = application:set_env(wa_raft, transport_accept_test_reply, {error, receiver_disk_full}),
-        ?assertEqual(ok, gen_server:call(Transport, {may_accept, false}, 1000)),
-        ?assertEqual(timeout, receive_message()),
         % A follower without a free slot answers before asking the provider.
         ok = application:set_env(wa_raft, raft_max_incoming_snapshot_transfers, 0),
         ?assertEqual({error, receiver_overloaded}, wa_raft_transport:may_accept(node(), ?PRECHECK_META(false), 1000)),
@@ -253,33 +247,6 @@ may_accept_asks_transport_provider(_Config) ->
         application:unset_env(wa_raft, transport_accept_test_reply),
         process_flag(trap_exit, PreviousTrapExit)
     end.
-
--spec may_accept_from_trunk_follower(Config :: ct_suite:ct_config()) -> ok.
-may_accept_from_trunk_follower(_Config) ->
-    Owner = self(),
-    Follower = spawn_link(fun() -> trunk_follower(Owner) end),
-    true = register(wa_raft_transport, Follower),
-    ?assertEqual({error, unavailable}, wa_raft_transport:may_accept(node(), ?PRECHECK_META(false), 1000)),
-    ?assertEqual({unrecognized_call, {may_accept_meta, ?PRECHECK_META(false)}}, receive_message()),
-    ?assert(is_process_alive(Follower)).
-
-% Mirrors the precheck handling of a follower that predates precheck_meta(): an
-% unguarded boolean precheck clause and a catch-all that replies unsupported.
--spec trunk_follower(Owner :: pid()) -> no_return().
-trunk_follower(Owner) ->
-    receive
-        {'$gen_call', From, {may_accept, Witness}} ->
-            Reply =
-                case Witness of
-                    true -> ok;
-                    false -> ok
-                end,
-            gen_server:reply(From, Reply);
-        {'$gen_call', From, Request} ->
-            Owner ! {unrecognized_call, Request},
-            gen_server:reply(From, {error, unsupported})
-    end,
-    trunk_follower(Owner).
 
 -spec mock_transport() -> ok.
 mock_transport() ->
