@@ -3465,7 +3465,10 @@ leader_replicate_to_peer(
                     MaxMatchIndex = compute_full_member_max(MatchIndices, 0, Config),
                     WitnessCountLimit = min(MaxLogEntries, max(0, MaxMatchIndex - FollowerNextIndex + 1)),
                     {ok, RawEntries} = wa_raft_log:get(View, FollowerNextIndex, WitnessCountLimit, MaxHeartbeatSize),
-                    stub_entries_for_witness(RawEntries);
+                    case lists:member({Name, FollowerId}, stubbed_witnesses(Config, State0)) of
+                        true -> stub_entries_for_witness(RawEntries);
+                        false -> RawEntries
+                    end;
                 false ->
                     {ok, RawEntries} = wa_raft_log:entries(View, FollowerNextIndex, MaxLogEntries, MaxHeartbeatSize),
                     RawEntries
@@ -3493,6 +3496,17 @@ leader_replicate_to_peer(
                 ?RAFT_GATHER(Table, 'leader.heartbeat.interval_ms', erlang:monotonic_time(millisecond) - LastFollowerHeartbeatSendTs),
             State1#raft_state{next_indices = NewNextIndices}
     end.
+
+%% A peer only receives stubbed log entries once the configuration making it a
+%% witness has been applied: before that, a lagging peer is still a data replica
+%% (and stays one if an uncommitted demotion is truncated), so stubbing entries
+%% it is missing would lose committed data on it.
+-spec stubbed_witnesses(Config :: config(), Data :: #raft_state{}) -> [peer()].
+stubbed_witnesses(Config, #raft_state{cached_config = {_, AppliedConfig}}) ->
+    AppliedWitnesses = config_witnesses(AppliedConfig),
+    [Peer || Peer <- config_witnesses(Config), lists:member(Peer, AppliedWitnesses)];
+stubbed_witnesses(_Config, #raft_state{}) ->
+    [].
 
 -spec stub_entries_for_witness([wa_raft_log:log_entry() | binary()]) -> [wa_raft_log:log_entry() | binary()].
 stub_entries_for_witness(Entries) ->
@@ -4102,7 +4116,7 @@ append_entries(
                                         "is not ready to append ~0p log entries in range ~0p to ~0p to log ending at ~0p.",
                                         [NewCount, NewLast + 1, NewLast + NewCount, NewLast]
                                     ),
-                                    {ok, false, NewLast, Data}
+                                    {ok, false, NewLast, Data#raft_state{log_view = View1, queued = NewQueued}}
                             end
                     end;
                 {error, Reason} ->
@@ -4658,10 +4672,7 @@ leader_should_send_snapshot(_, FollowerLastIndex, FollowerLastAppliedIndex, #raf
     SnapshotCatchupThreshold = ?RAFT_SNAPSHOT_CATCHUP_THRESHOLD(App, Table),
     FollowerLastIndex - FollowerLastAppliedIndex > SnapshotCatchupThreshold.
 
-%% Try to start a snapshot transport to a follower if the snapshot transport
-%% service is available. If the follower is a witness or too many snapshot
-%% transports have been started then no transport is created. This function
-%% always performs this request asynchronously.
+%% Request snapshot catchup asynchronously when transport capacity is available.
 -spec request_snapshot_for_follower(Follower :: node(), State :: #raft_state{}) -> ok.
 request_snapshot_for_follower(
     FollowerId,
@@ -4672,7 +4683,7 @@ request_snapshot_for_follower(
         partition = Partition
     } = State
 ) ->
-    Witness = lists:member({Name, FollowerId}, config_witnesses(config(State))),
+    Witness = lists:member({Name, FollowerId}, stubbed_witnesses(config(State), State)),
     wa_raft_snapshot_catchup:catchup(App, Name, FollowerId, Table, Partition, Witness).
 
 -spec identity_to_server(Identity :: #raft_identity{} | undefined) -> {Name :: atom(), Node :: node()} | undefined.

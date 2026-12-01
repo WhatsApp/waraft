@@ -137,7 +137,9 @@
     vote_reply_timestamps/1,
     vote_reply_timestamps_three_members/1,
     legacy_missing_timestamp/1,
-    legacy_vote_missing_timestamp/1
+    legacy_vote_missing_timestamp/1,
+    demote_lagging_follower_to_witness/1,
+    snapshot_pending_witness_demotion/1
 ]).
 
 %% Server sequential unit test cases
@@ -153,7 +155,8 @@
     stepped_down_leader_is_not_stale/1,
     leader_commit_advance_bumps_ts/1,
     participant_trim_index/1,
-    trim_index/1
+    trim_index/1,
+    truncate_skipped_append/1
 ]).
 
 -include_lib("assert/include/assert.hrl").
@@ -343,7 +346,9 @@ server_groups() ->
             vote_reply_timestamps,
             vote_reply_timestamps_three_members,
             legacy_missing_timestamp,
-            legacy_vote_missing_timestamp
+            legacy_vote_missing_timestamp,
+            demote_lagging_follower_to_witness,
+            snapshot_pending_witness_demotion
         ]},
         % Server unit tests that affect global state and should be run sequentially
         {server_sequential, [
@@ -358,7 +363,8 @@ server_groups() ->
             stepped_down_leader_is_not_stale,
             leader_commit_advance_bumps_ts,
             participant_trim_index,
-            trim_index
+            trim_index,
+            truncate_skipped_append
         ]}
     ].
 
@@ -2362,12 +2368,18 @@ append_entries_witness_match_cap(Config) ->
     {follower, _} = server_start_and_bootstrap(?SERVER_CLUSTER_CONFIG_WITH_WITNESS(Config), Config),
     {leader, _, ok} = server_call(?PROMOTE_COMMAND(1, true)),
 
-    % Seed the leader's log up to index 6 (index 1 holds the promotion noop). A
-    % single heartbeat flushes all batched commits into the log.
+    % Read barriers are stubbable by both providers; ordinary noops are preserved.
+    ok = set_lease_ms(0),
+    Queues = ?SERVER_QUEUES(Config),
+    ?assert(Queues =/= undefined),
+    ok = wa_raft_queue:reserve_read(Queues),
+    {leader, _} = server_cast(?READ_COMMAND(?FROM(), noop, undefined)),
+    {leader, _} = server_invoke(state_timeout, heartbeat),
+
     LastLogIndex = 6,
     ok = lists:foreach(
         fun(_) -> server_cast(?COMMIT_COMMAND(?FROM(), {make_ref(), noop}, high)) end,
-        lists:seq(1, 5)
+        lists:seq(1, 4)
     ),
     {leader, SeededState} = server_invoke(state_timeout, heartbeat),
     ?assertEqual(LastLogIndex, wa_raft_log:last_index(SeededState#raft_state.log_view)),
@@ -2398,6 +2410,7 @@ append_entries_witness_match_cap(Config) ->
     {cast, {_, _, ?APPEND_ENTRIES_RPC(1, Name, Node, WitnessPrevLogIndex, _, WitnessEntries, _, _, _)}} =
         ?assertCast(Name, node4, ?APPEND_ENTRIES_RPC(1, Name, Node, _, _, _, _, _, _)),
     WitnessMaxIndex = WitnessPrevLogIndex + length(WitnessEntries),
+    ?assert(lists:member({1, {?READ_OP, noop_omitted}}, WitnessEntries)),
     % The witness still replicates the acknowledged tail (a real heartbeat, not a
     % degenerate empty one).
     ?assertNotEqual([], WitnessEntries),
@@ -2415,6 +2428,7 @@ append_entries_witness_match_cap(Config) ->
     {cast, {_, _, ?APPEND_ENTRIES_RPC(1, Name, Node, FullPrevLogIndex, _, FullEntries, _, _, _)}} =
         ?assertCast(Name, node2, ?APPEND_ENTRIES_RPC(1, Name, Node, _, _, _, _, _, _)),
     FullMaxIndex = FullPrevLogIndex + length(FullEntries),
+    ?assert(lists:member({1, {?READ_OP, noop}}, FullEntries)),
     ?assert(
         FullMaxIndex > MaxMatchIndex,
         "full follower must still receive entries past the max match index"
@@ -5650,4 +5664,133 @@ legacy_vote_missing_timestamp(Config) ->
     VoteTs = maps:get(node2, State1#raft_state.heartbeat_reply_ts),
     ?assert(VoteBefore =< VoteTs),
     ?assert(VoteTs =< VoteAfter),
+    ok = server_stop().
+
+%%--------------------------------------------------------------------
+%% Regression tests from the wa_raft Lean model check.
+%%--------------------------------------------------------------------
+
+%% A follower that truncates conflicting entries and then has the
+%% replacement append skipped by the log provider (as kvdb_core_raft_log
+%% does on a RocksDB write stall) must keep a log view that matches the
+%% truncated log and must accept the leader's retry.
+-spec truncate_skipped_append(Config :: ct_suite:ct_config()) -> ok.
+truncate_skipped_append(Config) ->
+    Name = ?SERVER_NAME(Config),
+    Node = node(),
+    #{log_module := LogModule} = ?SERVER_OPTIONS(Config),
+
+    {follower, _} = server_start_and_bootstrap(100, 2, Config),
+    {follower, _} = server_cast(
+        ?APPEND_ENTRIES_RPC(2, Name, node2, 100, 2, [{2, {101, noop}}, {2, {102, noop}}, {2, {103, noop}}], 101, 0)
+    ),
+
+    ok = meck:new(LogModule, [passthrough]),
+    ok = meck:expect(
+        LogModule,
+        append,
+        fun
+            (_View, _Entries, relaxed, _Priority) -> skipped;
+            (View, Entries, Mode, Priority) -> meck:passthrough([View, Entries, Mode, Priority])
+        end
+    ),
+    clear_message_queue(),
+    {follower, State0} = server_cast(
+        ?APPEND_ENTRIES_RPC(3, Name, node3, 101, 2, [{3, {102, noop}}, {3, {103, noop}}], 101, 0)
+    ),
+    ?assertCast(Name, node3, ?APPEND_ENTRIES_RESPONSE_RPC(3, Name, Node, 101, false, 101, _, _)),
+    ok = meck:unload(LogModule),
+    ?assertEqual(not_found, wa_raft_log:get(State0#raft_state.log_view, 102)),
+    ?assertEqual(101, wa_raft_log:last_index(State0#raft_state.log_view)),
+
+    clear_message_queue(),
+    {follower, State1} = server_cast(
+        ?APPEND_ENTRIES_RPC(3, Name, node3, 101, 2, [{3, {102, noop}}, {3, {103, noop}}], 101, 0)
+    ),
+    ?assertCast(Name, node3, ?APPEND_ENTRIES_RESPONSE_RPC(3, Name, Node, 101, true, 103, _, _)),
+    ?assertEqual({ok, {3, {102, noop}}}, wa_raft_log:get(State1#raft_state.log_view, 102)),
+
+    ok = server_stop().
+
+%% Demoting a lagging follower to a witness must not make the leader send
+%% it stubbed (noop_omitted) copies of entries that were committed before
+%% the demotion: the follower is still a full replica until it has the
+%% demotion config, and if that config is lost in a leadership change it
+%% stays a full replica whose log and storage are missing committed data.
+-spec demote_lagging_follower_to_witness(Config :: ct_suite:ct_config()) -> ok.
+demote_lagging_follower_to_witness(Config) ->
+    Name = ?SERVER_NAME(Config),
+    Node = node(),
+    ClusterConfig = wa_raft_server:make_config([#raft_identity{name = Name, node = N} || N <- [Node, node2, node3]]),
+
+    {follower, _} = server_start_and_bootstrap(10, 1, ClusterConfig, Config),
+    {leader, _, ok} = server_call(?PROMOTE_COMMAND(2, true)),
+    {leader, State0} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(2, Name, node2, 10, true, 11, 10)),
+    ?assertEqual(11, State0#raft_state.commit_index),
+
+    % Read barriers exercise stubbing without a provider-specific write command.
+    ok = set_lease_ms(0),
+    Queues = ?SERVER_QUEUES(Config),
+    ?assert(Queues =/= undefined),
+    ok = wa_raft_queue:reserve_read(Queues),
+    {leader, _} = server_cast(?READ_COMMAND(?FROM(), noop, undefined)),
+    {leader, _} = server_invoke(state_timeout, heartbeat),
+    {leader, State1} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(2, Name, node2, 11, true, 12, 11)),
+    ?assertEqual(12, State1#raft_state.commit_index),
+    {leader, _} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(2, Name, node3, 12, false, 10, 10)),
+
+    clear_message_queue(),
+    {leader, _, {ok, #raft_log_pos{index = 13}}} = server_call(
+        ?ADJUST_CONFIG_COMMAND({demote_to_witness, {Name, node3}}, undefined)
+    ),
+    {_, {_, _, ?APPEND_ENTRIES_RPC(2, Name, Node, 10, 1, Entries, CommitIndex, _, _)}} =
+        ?assertCast(Name, node3, ?APPEND_ENTRIES_RPC(2, Name, Node, 10, 1, _, _, _, _)),
+    ?assertEqual(12, CommitIndex),
+    ?assert(lists:member({2, {?READ_OP, noop}}, Entries)),
+    ?assertNot(lists:member({2, {?READ_OP, noop_omitted}}, Entries)),
+    ?assertEqual(12, 10 + length(Entries)),
+
+    ok = server_stop().
+
+-spec snapshot_pending_witness_demotion(Config :: ct_suite:ct_config()) -> ok.
+snapshot_pending_witness_demotion(Config) ->
+    Name = ?SERVER_NAME(Config),
+    Node = node(),
+    Table = ?SERVER_TABLE(Config),
+    Partition = ?SERVER_PARTITION(Config),
+    ClusterConfig = wa_raft_server:make_config([#raft_identity{name = Name, node = N} || N <- [Node, node2, node3]]),
+    ok = application:set_env(?RAFT_APPLICATION, ?RAFT_HEARTBEAT_INTERVAL, 60_000),
+    {follower, _} = server_start_and_bootstrap(10, 1, ClusterConfig, Config),
+    {leader, _, ok} = server_call(?PROMOTE_COMMAND(2, true)),
+    {leader, State0} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(2, Name, node2, 10, true, 11, 10)),
+    ?assertEqual(11, State0#raft_state.commit_index),
+
+    ok = meck:new(wa_raft_snapshot_catchup, [passthrough, no_link]),
+    ok = meck:expect(
+        wa_raft_snapshot_catchup,
+        catchup,
+        fun(App, RaftName, Follower, CatchupTable, CatchupPartition, Witness) ->
+            server_notify(host(), snapshot_catchup, {App, RaftName, Follower, CatchupTable, CatchupPartition, Witness}),
+            ok
+        end
+    ),
+    {leader, _, {ok, #raft_log_pos{index = 12}}} = server_call(
+        ?ADJUST_CONFIG_COMMAND({demote_to_witness, {Name, node3}}, undefined)
+    ),
+
+    % The snapshot must contain data while the demotion can still be truncated.
+    clear_message_queue(),
+    {leader, PendingState} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(2, Name, node3, 10, false, 0, 0)),
+    ?assertEqual(11, PendingState#raft_state.commit_index),
+    ?assertNotify(snapshot_catchup, {_, Name, node3, Table, Partition, false}, 250),
+
+    {leader, AppliedState} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(2, Name, node2, 11, true, 12, 11)),
+    ?assertEqual(12, AppliedState#raft_state.commit_index),
+    {12, AppliedConfig} = AppliedState#raft_state.cached_config,
+    ?assertMatch(#{witness := [{Name, node3}]}, AppliedConfig),
+    clear_message_queue(),
+    {leader, _} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(2, Name, node3, 10, false, 0, 0)),
+    ?assertNotify(snapshot_catchup, {_, Name, node3, Table, Partition, true}, 250),
+    {leader, _} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(2, Name, node2, 11, false, 0, 0)),
+    ?assertNotify(snapshot_catchup, {_, Name, node2, Table, Partition, false}, 250),
     ok = server_stop().
