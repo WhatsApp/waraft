@@ -144,7 +144,7 @@ handle_cast(?CATCHUP(App, Name, Node, Table, Partition, Witness), State0) ->
     ets:delete(?MODULE, ?PENDING_KEY(Name, Node)),
     Now = erlang:monotonic_time(millisecond),
     case allowed(Now, Name, Node, State0) of
-        {true, #state{transports = Transports, snapshots = Snapshots, overload_backoffs = OverloadBackoffs} = State1} ->
+        {true, #state{transports = Transports, snapshots = Snapshots, overload_backoffs = OverloadBackoffs, retry_backoffs = RetryBackoffs} = State1} ->
             case precheck(App, Node, Table, Partition, Witness) of
                 {error, PrecheckReason} ->
                     ?RAFT_LOG_NOTICE(
@@ -179,7 +179,14 @@ handle_cast(?CATCHUP(App, Name, Node, Table, Partition, Witness), State0) ->
                                 },
                                 NewTransports = Transports#{{Name, Node} => NewTransport},
                                 NewSnapshots = maps:update_with({Table, Partition, LogPos, Witness}, fun(V) -> V + 1 end, 1, Snapshots),
-                                {noreply, State1#state{transports = NewTransports, snapshots = NewSnapshots}}
+                                {noreply, State1#state{transports = NewTransports, snapshots = NewSnapshots}};
+                            {error, Reason} ->
+                                ?RAFT_LOG_WARNING(
+                                    "failed to start snapshot transport of ~0p:~0p to ~0p due to ~0P, try again later",
+                                    [Table, Partition, Node, Reason, 20]
+                                ),
+                                FailedBackoff = erlang:monotonic_time(millisecond) + ?RAFT_SNAPSHOT_CATCHUP_FAILED_BACKOFF_MS(App, Table),
+                                {noreply, State1#state{retry_backoffs = RetryBackoffs#{{Name, Node} => FailedBackoff}}}
                         end
                     catch
                         _T:_E:S ->
@@ -187,7 +194,8 @@ handle_cast(?CATCHUP(App, Name, Node, Table, Partition, Witness), State0) ->
                                 "failed to start accepted snapshot transport of ~0p:~0p to ~0p at ~p",
                                 [Table, Partition, Node, S]
                             ),
-                            {noreply, State1}
+                            CrashBackoff = erlang:monotonic_time(millisecond) + ?RAFT_SNAPSHOT_CATCHUP_FAILED_BACKOFF_MS(App, Table),
+                            {noreply, State1#state{retry_backoffs = RetryBackoffs#{{Name, Node} => CrashBackoff}}}
                     end
             end;
         {false, State1} ->
