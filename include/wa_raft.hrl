@@ -167,7 +167,7 @@
 
 %% Whether or not to enable RAFT pre-vote for spurious election control.
 -define(RAFT_ELECTION_PRE_VOTE, raft_election_pre_vote).
--define(RAFT_ELECTION_PRE_VOTE(App, Table), (?RAFT_TABLE_CONFIG(App, Table, ?RAFT_ELECTION_PRE_VOTE, false) =:= true)).
+-define(RAFT_ELECTION_PRE_VOTE(App, Table), (?RAFT_TABLE_CONFIG(App, Table, ?RAFT_ELECTION_PRE_VOTE, true) =:= true)).
 
 %% Whether or not the leader should step down if it has not received heartbeat
 %% responses from a quorum of followers within the liveness grace period.

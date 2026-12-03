@@ -913,6 +913,8 @@ server_init_per_group(Config) ->
     ok = application:set_env(?RAFT_APPLICATION, raft_database, proplists:get_value(priv_dir, Config)),
     ok = application:set_env(?RAFT_APPLICATION, raft_distribution_module, wa_raft_test_distribution),
     ok = application:set_env(?RAFT_APPLICATION, raft_storage_module, StorageModule),
+    % Testcases elect directly unless they enable pre-vote.
+    ok = application:set_env(?RAFT_APPLICATION, ?RAFT_ELECTION_PRE_VOTE, false),
 
     ok = meck:new(wa_raft_server, [passthrough, no_link]),
     ok = meck:expect(
@@ -1669,6 +1671,8 @@ startup_grace_floor(Config) ->
 single_member_startup_guard(Config) ->
     Name = ?SERVER_NAME(Config),
     Node = node(),
+    % A sole member elects itself directly even with pre-vote enabled.
+    ok = application:set_env(?RAFT_APPLICATION, ?RAFT_ELECTION_PRE_VOTE, true),
     {leader, _} = server_start_and_bootstrap(1, 1, ?SERVER_SINGLE_CONFIG(Config), Config),
     ok = server_stop_only_server(),
     clear_message_queue(),

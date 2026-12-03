@@ -1855,6 +1855,7 @@ candidate(
     #raft_state{
         application = App,
         table = Table,
+        self = Self,
         next_election_type = ElectionType
     } = State0
 ) when ElectionType =:= normal; ElectionType =:= force; ElectionType =:= allowed ->
@@ -1866,7 +1867,12 @@ candidate(
     State1 = enter_state(?FUNCTION_NAME, State0#raft_state{next_election_type = normal}),
 
     LocalMTimeMs = erlang:monotonic_time(millisecond),
-    case {election_allowed(LocalMTimeMs, ElectionType, State1), ElectionType =:= normal andalso ?RAFT_ELECTION_PRE_VOTE(App, Table)} of
+    % A sole member has no peers to answer a pre-vote.
+    PreVote =
+        ElectionType =:= normal andalso
+            not is_single_member(Self, config(State1)) andalso
+            ?RAFT_ELECTION_PRE_VOTE(App, Table),
+    case {election_allowed(LocalMTimeMs, ElectionType, State1), PreVote} of
         {false, _} ->
             {keep_state, State1, ?ELECTION_TIMEOUT(State1)};
         {true, true} ->
