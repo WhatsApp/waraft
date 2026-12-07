@@ -23,7 +23,8 @@
 -export([
     list_snapshots/1,
     durable_position/1,
-    durable_position_fails_closed_without_partition/1
+    durable_position_fails_closed_without_partition/1,
+    optional_snapshot_callbacks/1
 ]).
 
 -include_lib("assert/include/assert.hrl").
@@ -63,7 +64,8 @@ groups() ->
         {unit, [
             list_snapshots,
             durable_position,
-            durable_position_fails_closed_without_partition
+            durable_position_fails_closed_without_partition,
+            optional_snapshot_callbacks
         ]}
     ].
 
@@ -110,3 +112,11 @@ durable_position_fails_closed_without_partition(Config) ->
     Table = proplists:get_value(testcase, Config),
     Partition = 1,
     ?assertEqual(#raft_log_pos{}, wa_raft_storage:durable_position(Table, Partition)).
+
+-spec optional_snapshot_callbacks(ct_suite:ct_config()) -> ok.
+optional_snapshot_callbacks(_Config) ->
+    Optional = wa_raft_storage:behaviour_info(optional_callbacks),
+    ?assert(lists:member({storage_create_witness_snapshot, 2}, Optional)),
+    ?assert(lists:member({storage_make_empty_snapshot, 5}, Optional)),
+    ?assertNot(lists:member({storage_open_snapshot, 3}, Optional)),
+    ok.

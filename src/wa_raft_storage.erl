@@ -361,7 +361,7 @@ storage solutions on top of the RAFT consensus algorithm.
 %% necessary metadata. When loaded, this witness snapshot will reflect the exact
 %% position state of the original storage without the storage contents.
 -callback storage_create_witness_snapshot(Path :: file:filename(), Handle :: storage_handle()) -> ok | {error, Reason :: term()}.
--optional_callback([storage_create_witness_snapshot/2]).
+-optional_callbacks([storage_create_witness_snapshot/2]).
 
 %% Load a snapshot previously created by the same storage provider, possibly
 %% copied, rooted at the provided path. If successful, the current storage
@@ -383,7 +383,7 @@ storage solutions on top of the RAFT consensus algorithm.
 %% to provide extra state via arguments to external APIs that use this
 %% endpoint, such as the partition bootstrapping API.
 -callback storage_make_empty_snapshot(Options :: #raft_options{}, Path :: file:filename(), Position :: wa_raft_log:log_pos(), Config :: wa_raft_server:config(), Data :: dynamic()) -> ok | {error, Reason :: term()}.
--optional_callback([storage_make_empty_snapshot/5]).
+-optional_callbacks([storage_make_empty_snapshot/5]).
 
 %%-----------------------------------------------------------------------------
 %% RAFT Storage - OTP Supervision

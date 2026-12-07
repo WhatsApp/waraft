@@ -175,7 +175,7 @@ normalize_spec(Application, #{table := Table, partition := Partition} = Spec) ->
         supervisor_name = default_name(Table, Partition),
         transport_cleanup_name = wa_raft_transport_cleanup:default_name(Table, Partition),
         transport_directory = wa_raft_transport:default_directory(Database),
-        transport_module = maps:get(transport_module, Spec, wa_raft_env:get_env(Application, {raft_transport_module, transport_module}, ?RAFT_DEFAULT_TRANSPORT_MODULE))
+        transport_module = maps:get(transport_module, Spec, wa_raft_env:get_env(Application, raft_transport_module, ?RAFT_DEFAULT_TRANSPORT_MODULE))
     }.
 
 %%-------------------------------------------------------------------

@@ -185,7 +185,7 @@ end_per_suite(Config) ->
 -spec init_per_group(Group :: atom(), Config :: ct_suite:ct_config()) -> ct_suite:ct_config().
 init_per_group(Group, Config0) ->
     Config1 = wa_raft_test_helper:setup_group([{group, Group} | Config0]),
-    ok = application:set_env(?RAFT_APPLICATION, use_trim_index, true),
+    ok = application:set_env(?RAFT_APPLICATION, raft_rotate_by_trim_index, true),
     case Group of
         unit -> unit_init_per_group(Config1);
         server -> server_init_per_group(Config1);

@@ -31,7 +31,6 @@ order configured for each RAFT partition.
 -include_lib("wa_raft/include/wa_raft.hrl").
 
 -type scope() :: Application :: atom() | {Table :: wa_raft:table(), Partition :: wa_raft:partition()} | SearchApps :: [atom()].
--type key() :: Key :: atom() | {Primary :: atom(), Fallback :: atom()}.
 
 -define(ELECTION_WEIGHT_OVERRIDE(App), {?MODULE, election_weight, App}).
 
@@ -51,7 +50,7 @@ election_weight(Scope) ->
     Apps = search_apps(Scope),
     case persistent_term:get(?ELECTION_WEIGHT_OVERRIDE(hd(Apps)), undefined) of
         undefined ->
-            case get_env_impl(Apps, key(?RAFT_ELECTION_WEIGHT), fallback(?RAFT_ELECTION_WEIGHT)) of
+            case get_env_impl(Apps, ?RAFT_ELECTION_WEIGHT, app) of
                 undefined -> ?RAFT_ELECTION_DEFAULT_WEIGHT;
                 {ok, Weight} -> Weight
             end;
@@ -66,58 +65,55 @@ set_election_weight_override(App, Weight) ->
 %% Internal API
 %%-------------------------------------------------------------------
 
--spec get_env(Scope :: scope(), Key :: key()) -> {ok, Value :: dynamic()} | undefined.
+-spec get_env(Scope :: scope(), Key :: atom()) -> {ok, Value :: dynamic()} | undefined.
 get_env(Scope, Key) ->
-    get_env_impl(search_apps(Scope), key(Key), fallback(Key)).
+    get_env_impl(search_apps(Scope), Key, app).
 
--spec get_env(Scope :: scope(), Key :: key(), Default :: Value) -> Value.
+-spec get_env(Scope :: scope(), Key :: atom(), Default :: Value) -> Value.
 get_env(Scope, Key, Default) ->
     case get_env(Scope, Key) of
         {ok, Value} -> Value;
         undefined   -> Default
     end.
 
--spec get_env_impl(SearchApps :: [atom()], Key :: atom(), FallbackKey :: atom()) -> {ok, Value :: dynamic()} | undefined.
-get_env_impl([], _Key, FallbackKey) ->
-    ?RAFT_CONFIG(FallbackKey);
-get_env_impl([App | SearchApps], Key, FallbackKey) ->
-    case application:get_env(App, Key) of
-        {ok, Value} -> {ok, Value};
-        undefined   -> get_env_impl(SearchApps, Key, FallbackKey)
+-spec get_env_impl(SearchApps :: [atom()], Key :: atom(), Lookup :: app | {table, wa_raft:table()}) ->
+    {ok, Value :: dynamic()} | undefined.
+get_env_impl([], Key, Lookup) ->
+    resolve_env(?RAFT_CONFIG(Key), Lookup);
+get_env_impl([App | SearchApps], Key, Lookup) ->
+    case resolve_env(application:get_env(App, Key), Lookup) of
+        undefined -> get_env_impl(SearchApps, Key, Lookup);
+        Value -> Value
     end.
 
+-spec resolve_env(Value :: {ok, dynamic()} | undefined, Lookup :: app | {table, wa_raft:table()}) ->
+    {ok, Value :: dynamic()} | undefined.
+resolve_env({ok, {table_overrides, TableOverrides}}, {table, Table}) ->
+    case TableOverrides of
+        #{Table := Value} -> {ok, Value};
+        #{} -> undefined
+    end;
+resolve_env({ok, {table_overrides, TableOverrides, AppDefault}}, {table, Table}) ->
+    {ok, maps:get(Table, TableOverrides, AppDefault)};
+resolve_env(Value, _) ->
+    Value.
+
 -doc """
-Get a configuration value with table-level overrides.
+Get a table-scoped value from the configured application search order.
 
-Table-level configuration is supported by storing the value as a tagged tuple:
-  `{table_overrides, #{Table => Value}, AppDefault}`
-When this format is found, the table is looked up in the map first.
-If the table is not in the map, AppDefault is used. If the value is a plain
-(untagged) term, it is used directly as the app-level value for all tables.
+With `{table_overrides, #{Table => Value}}`, an unlisted table continues the
+search. With `{table_overrides, #{Table => Value}, AppDefault}`, it uses
+`AppDefault` instead. An untagged value applies to all tables in that scope.
 """.
--spec get_table_env(Scope :: scope(), Table :: wa_raft:table(), Key :: key()) -> {ok, Value :: dynamic()} | undefined.
+-spec get_table_env(Scope :: scope(), Table :: wa_raft:table(), Key :: atom()) -> {ok, Value :: dynamic()} | undefined.
 get_table_env(Scope, Table, Key) ->
-    get_table_env_impl(search_apps(Scope), Table, key(Key), fallback(Key)).
+    get_env_impl(search_apps(Scope), Key, {table, Table}).
 
--spec get_table_env(Scope :: scope(), Table :: wa_raft:table(), Key :: key(), Default :: Value) -> Value.
+-spec get_table_env(Scope :: scope(), Table :: wa_raft:table(), Key :: atom(), Default :: Value) -> Value.
 get_table_env(Scope, Table, Key, Default) ->
     case get_table_env(Scope, Table, Key) of
         {ok, Value} -> Value;
         undefined   -> Default
-    end.
-
--spec get_table_env_impl(SearchApps :: [atom()], Table :: wa_raft:table(), Key :: atom(), FallbackKey :: atom()) ->
-    {ok, Value :: dynamic()} | undefined.
-get_table_env_impl([], _Table, _Key, FallbackKey) ->
-    ?RAFT_CONFIG(FallbackKey);
-get_table_env_impl([App | SearchApps], Table, Key, FallbackKey) ->
-    case application:get_env(App, Key) of
-        {ok, {table_overrides, TableOverrides, AppDefault}} ->
-            {ok, maps:get(Table, TableOverrides, AppDefault)};
-        {ok, Value} ->
-            {ok, Value};
-        undefined ->
-            get_table_env_impl(SearchApps, Table, Key, FallbackKey)
     end.
 
 -spec search_apps(Scope :: scope()) -> SearchApps :: [atom()].
@@ -133,11 +129,3 @@ search_apps({Table, Partition}) ->
     end;
 search_apps(SearchApps) ->
     SearchApps.
-
--spec key(key()) -> atom().
-key({Key, _}) -> Key;
-key(Key) -> Key.
-
--spec fallback(key()) -> atom().
-fallback({_, Fallback}) -> Fallback;
-fallback(Key) -> Key.

@@ -127,7 +127,7 @@
 %% Get application-scoped config
 -define(RAFT_APP_CONFIG(App, Name, Default), (wa_raft_env:get_env(App, Name, Default))).
 
-%% Get table-scoped config (supports {table_overrides, #{Table => Value}, AppDefault})
+%% Get table-scoped config (supports table overrides with or without an application default)
 -define(RAFT_TABLE_CONFIG(App, Table, Name, Default), (wa_raft_env:get_table_env(App, Table, Name, Default))).
 
 %%-------------------------------------------------------------------
@@ -151,7 +151,7 @@
 
 %% Maximum number of pending applies for any single RAFT partition
 -define(RAFT_MAX_PENDING_APPLIES, raft_max_pending_applies).
--define(RAFT_MAX_PENDING_APPLIES(App, Table), ?RAFT_TABLE_CONFIG(App, Table, {?RAFT_MAX_PENDING_APPLIES, raft_apply_queue_max_size}, 1000)).
+-define(RAFT_MAX_PENDING_APPLIES(App, Table), ?RAFT_TABLE_CONFIG(App, Table, ?RAFT_MAX_PENDING_APPLIES, 1000)).
 %% Maximum bytes of pending applies for any single RAFT partition
 -define(RAFT_MAX_PENDING_APPLY_BYTES, raft_max_pending_apply_bytes).
 -define(RAFT_MAX_PENDING_APPLY_BYTES(App, Table), ?RAFT_TABLE_CONFIG(App, Table, ?RAFT_MAX_PENDING_APPLY_BYTES, 32_000_000)).
@@ -208,7 +208,7 @@
 %% Maximum number of log entries to speculatively retain in the log due to followers
 %% not yet reporting having replicated the log entry locally
 -define(RAFT_MAX_RETAINED_ENTRIES, raft_max_retained_entries).
--define(RAFT_MAX_RETAINED_ENTRIES(App, Table), ?RAFT_TABLE_CONFIG(App, Table, {?RAFT_MAX_RETAINED_ENTRIES, max_log_rotate_delay}, 1500000)).
+-define(RAFT_MAX_RETAINED_ENTRIES(App, Table), ?RAFT_TABLE_CONFIG(App, Table, ?RAFT_MAX_RETAINED_ENTRIES, 1500000)).
 
 %% Maximum number of log entries to queue for application by storage at once before
 %% continuing to process the incoming message queue on the RAFT server.
@@ -292,7 +292,7 @@
 %% Whether log rotation should be controlled by local log length or by
 %% leader-announced cluster trimming index
 -define(RAFT_LOG_ROTATION_BY_TRIM_INDEX, raft_rotate_by_trim_index).
--define(RAFT_LOG_ROTATION_BY_TRIM_INDEX(App, Table), (?RAFT_TABLE_CONFIG(App, Table, {?RAFT_LOG_ROTATION_BY_TRIM_INDEX, use_trim_index}, false) =:= true)).
+-define(RAFT_LOG_ROTATION_BY_TRIM_INDEX(App, Table), (?RAFT_TABLE_CONFIG(App, Table, ?RAFT_LOG_ROTATION_BY_TRIM_INDEX, false) =:= true)).
 
 %% Whether or not the log should return entries in external term format
 %% when log entries are fetched for heartbeats

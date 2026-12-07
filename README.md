@@ -115,6 +115,25 @@ The `wa_raft` application starts services shared by all partitions. A host appli
 
 A multi-node deployment starts the same partition on every participating node, installs the same membership configuration on each replica, and then triggers an election. The [key-value store example](./examples/kvstore) illustrates partition routing and the storage callbacks; it is a teaching example rather than a production-ready distributed database.
 
+## Configuration
+
+Partition module options in `wa_raft_sup:start_partition/2` take precedence over application environment defaults. Environment lookup searches the host application's `config_search_apps` in order (by default, just the host application), then the `wa_raft` environment.
+
+Table-scoped settings support two forms in any searched application, including `wa_raft`:
+
+- `{table_overrides, #{Table => Value}}` overrides only the listed tables. For an unlisted table, lookup continues to the next application, then to the caller's default if no application supplies a value.
+- `{table_overrides, #{Table => Value}, AppDefault}` stops the search and uses `AppDefault` for unlisted tables. A plain value also stops the search and applies to every table.
+
+## Networking
+
+`raft_distribution_module` selects the provider whose `cast/3` callback delivers Raft consensus RPCs. `raft_transport_module` independently controls snapshot file transfer. Snapshot capacity prechecks and the authoritative manifest/admission handshake still use Erlang distribution, even with custom providers; replacing the consensus provider does not remove that networking requirement. The default `wa_raft_dist_transport` also uses Erlang distribution for file contents.
+
+## Leader placement
+
+Positive `raft_election_weight` values from 1 to 10 bias election timing, not voting power: larger weights produce shorter election timeouts. This remains useful during failover, including with pre-vote enabled, but does not guarantee placement or move an established leader. Weight 0 suppresses normal election initiation and rejects incoming handovers; it does not make an existing leader resign. Out-of-range values retain the existing slow-timeout fallback and should not be used as placement settings.
+
+Use `wa_raft_server:handover/2` to request a deliberate transfer to a particular replica. Handover avoids waiting for normal election timeouts but still requires suitable replication progress, an eligible recipient, and an election quorum. A successful return does not confirm that the recipient became leader; targeting the current leader is a no-op. `raft_leader_eligible` is the separate control for forbidding leadership and making an existing leader step down.
+
 ## License
 
 WARaft is licensed under the [Apache License 2.0](./LICENSE).

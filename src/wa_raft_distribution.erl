@@ -6,8 +6,9 @@
 -module(wa_raft_distribution).
 
 -moduledoc """
-Pluggable distribution interface. The default implementation uses Erlang
-distribution.
+Pluggable delivery of Raft consensus RPCs. The default implementation uses
+Erlang distribution. Snapshot coordination and file transport are separate
+from this interface and still require Erlang distribution for setup.
 """.
 
 -compile(warn_missing_spec_all).
