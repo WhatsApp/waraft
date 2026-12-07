@@ -24,7 +24,8 @@
     catchup/1,
     full_catchup/1,
     reelection/1,
-    disable_restart/1
+    disable_restart/1,
+    lease_handover/1
 ]).
 
 -include_lib("assert/include/assert.hrl").
@@ -66,6 +67,7 @@ init_per_testcase(Testcase, Config0) ->
             ok = wa_raft_test_helper:set_database_path(Node, Config1),
             ok = wa_raft_test_helper:set_app_option(Node, ?RAFT_ELECTION_WEIGHT, 0),
             ok = wa_raft_test_helper:unset_app_option(Node, dist_transport_chunk_size),
+            ok = wa_raft_test_helper:unset_app_option(Node, ?RAFT_LEADER_READ_LEASE_MS),
             ok = wa_raft_test_helper:unset_app_option(Node, ?RAFT_LOG_ROTATION_INTERVAL)
         end
      || Node <- proplists:get_value(nodes, Config1)
@@ -88,12 +90,49 @@ groups() ->
             reelection,
             catchup,
             full_catchup,
-            disable_restart
+            disable_restart,
+            lease_handover
         ]}
     ].
 
 %%--------------------------------------------------------------------
 %% HELPERS
+
+-spec lease_handover(Config :: ct_suite:ct_config()) -> ok.
+lease_handover(Config) ->
+    Nodes = proplists:get_value(nodes, Config),
+    Leader = wa_raft_cluster_test_helper:get_leader(Config),
+    [Target | _] = Nodes -- [Leader],
+    Server = wa_raft_server:default_name(test, 1),
+    [ok = wa_raft_test_helper:set_app_option(N, ?RAFT_LEADER_READ_LEASE_MS, 100) || N <- Nodes],
+    ok = wa_raft_test_helper:set_app_option(Target, ?RAFT_ELECTION_WEIGHT, 1),
+    {ok, Target} = wa_raft_server:handover({Server, Leader}, Target),
+    ok = wait_for_handover_leader(Target, erlang:monotonic_time(millisecond) + 10_000),
+    ?assertEqual(follower, wa_raft_server:status({Server, Leader}, state)),
+    ?assertEqual(
+        wa_raft_server:status({Server, Target}, current_term),
+        wa_raft_server:status({Server, Leader}, current_term)
+    ),
+    ok = wa_raft_cluster_test_helper:wait_for_ready(Config),
+    ok = wa_raft_test_helper:write(Target, 123, 456),
+    ?assertEqual({ok, 456}, wa_raft_test_helper:read(Target, 123)),
+    ok.
+
+-spec wait_for_handover_leader(Target :: node(), Deadline :: integer()) -> ok.
+wait_for_handover_leader(Target, Deadline) ->
+    case erpc:call(Target, wa_raft_info, get_leader, [test, 1]) of
+        Target ->
+            ok;
+        _ ->
+            case Deadline - erlang:monotonic_time(millisecond) of
+                Remaining when Remaining > 0 ->
+                    receive
+                    after min(20, Remaining) -> wait_for_handover_leader(Target, Deadline)
+                    end;
+                _ ->
+                    ct:fail({handover_timeout, Target})
+            end
+    end.
 
 -spec write_batch(Node :: node(), From :: integer(), To :: integer(), ValueDelta :: integer()) -> ok.
 write_batch(Node, From, To, ValueDelta) ->

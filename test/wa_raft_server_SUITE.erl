@@ -116,6 +116,9 @@
     handover_initiator_stepdown/1,
     handover_proceeding_same_term/1,
     handover_ack_newer_term/1,
+    handover_epoch_fence/1,
+    quorum_epoch_bootstrap/1,
+    read_lease_epoch_seed/1,
     handover_witness/1,
     add_member/1,
     add_member_follower/1,
@@ -322,6 +325,9 @@ server_groups() ->
             handover_initiator_stepdown,
             handover_proceeding_same_term,
             handover_ack_newer_term,
+            handover_epoch_fence,
+            quorum_epoch_bootstrap,
+            read_lease_epoch_seed,
             handover_witness,
             add_member,
             add_member_follower,
@@ -1083,10 +1089,9 @@ server_expire_election_guard() ->
     server_replace_state(fun({State, #raft_state{application = App, table = Table} = Data}) ->
         Now = erlang:monotonic_time(millisecond),
         ElectionGrace = ?RAFT_ELECTION_TIMEOUT_MIN(App, Table),
-        StartupGrace = max(?RAFT_STARTUP_GRACE_PERIOD_MS(App, Table), ElectionGrace),
         ExpiredTs = Now - ElectionGrace - 1,
         {State, Data#raft_state{
-            server_start_ts = expire_election_ts(Data#raft_state.server_start_ts, Now - StartupGrace - 1),
+            quorum_epoch_ts = expire_election_ts(Data#raft_state.quorum_epoch_ts, Now - 1),
             leader_quorum_ts = expire_election_ts(Data#raft_state.leader_quorum_ts, ExpiredTs),
             leader_commit_index_ts = expire_election_ts(Data#raft_state.leader_commit_index_ts, ExpiredTs)
         }}
@@ -1506,10 +1511,14 @@ restart_vote_guard(State, Config) ->
 
     Before = erlang:monotonic_time(millisecond),
     {State, Restarted} = server_restart(Config),
-    StartTs = Restarted#raft_state.server_start_ts,
+    StartTs = Restarted#raft_state.quorum_epoch_ts,
     ?assert(is_integer(StartTs)),
-    ?assert(Before =< StartTs),
-    ?assert(StartTs =< erlang:monotonic_time(millisecond)),
+    Grace = max(
+        ?RAFT_STARTUP_GRACE_PERIOD_MS(?RAFT_APPLICATION, ?SERVER_TABLE(Config)),
+        ?RAFT_ELECTION_TIMEOUT_MIN(?RAFT_APPLICATION, ?SERVER_TABLE(Config))
+    ),
+    ?assert(Before + Grace =< StartTs),
+    ?assert(StartTs =< erlang:monotonic_time(millisecond) + Grace),
     ?assertEqual(undefined, Restarted#raft_state.leader_quorum_ts),
     ?assertEqual(undefined, Restarted#raft_state.leader_commit_index_ts),
     ?assertEqual(true, wa_raft_info:get_stale(?SERVER_TABLE(Config), ?SERVER_PARTITION(Config))),
@@ -1523,19 +1532,19 @@ restart_vote_guard(State, Config) ->
     ?assertCast(Name, node3, ?PRE_VOTE_RPC(2, Name, Node, Ref, false, 100, 2)),
 
     {State, Advanced} = server_cast(?NOTIFY_TERM_RPC(3, Name, node2)),
-    ?assertEqual(StartTs, Advanced#raft_state.server_start_ts),
+    ?assertEqual(StartTs, Advanced#raft_state.quorum_epoch_ts),
     {State, StillRejected} = server_cast(?REQUEST_VOTE_RPC(4, Name, node3, normal, 100, 2)),
     ?assertEqual(3, StillRejected#raft_state.current_term),
     ?assertCast(Name, node3, ?VOTE_RPC(4, Name, Node, false, _)),
     {State, Forced} = server_cast(?REQUEST_VOTE_RPC(4, Name, node4, force, 100, 2)),
     ?assertEqual(4, Forced#raft_state.current_term),
-    ?assertEqual(StartTs, Forced#raft_state.server_start_ts),
+    ?assertEqual(StartTs, Forced#raft_state.quorum_epoch_ts),
     ?assertCast(Name, node4, ?VOTE_RPC(4, Name, Node, true, _)),
 
     {State, Expired} = server_expire_election_guard(),
     {State, Allowed} = server_cast(?REQUEST_VOTE_RPC(5, Name, node3, normal, 100, 2)),
     ?assertEqual(node3, Allowed#raft_state.voted_for),
-    ?assertEqual(Expired#raft_state.server_start_ts, Allowed#raft_state.server_start_ts),
+    ?assertEqual(Expired#raft_state.quorum_epoch_ts, Allowed#raft_state.quorum_epoch_ts),
     ?assertCast(Name, node3, ?VOTE_RPC(5, Name, Node, true, _)),
     {State, _} = server_cast(?REQUEST_VOTE_RPC(6, Name, node3, normal, 100, 2)),
     ?assertCast(Name, node3, ?VOTE_RPC(6, Name, Node, true, _)),
@@ -1555,6 +1564,8 @@ normal_election_guard(PreVote, Config) ->
     Node = node(),
     ok = application:set_env(?RAFT_APPLICATION, ?RAFT_ELECTION_PRE_VOTE, PreVote),
     {follower, _} = server_start_and_bootstrap(100, 2, Config),
+    ok = server_stop_only_server(),
+    {follower, _} = server_restart(Config),
     {follower, Startup, {error, rejected}} = server_call(?TRIGGER_ELECTION_COMMAND(next)),
     ?assertEqual(2, Startup#raft_state.current_term),
     {follower, _} = server_invoke(state_timeout, election),
@@ -1603,9 +1614,14 @@ election_grace_periods(Config) ->
     ok = application:set_env(?RAFT_APPLICATION, ?RAFT_ELECTION_TIMEOUT_MAX, 60_001),
     ok = application:set_env(?RAFT_APPLICATION, ?RAFT_STARTUP_GRACE_PERIOD_MS, 120_000),
     {follower, _} = server_start_and_bootstrap(100, 2, Config),
+    ok = server_stop_only_server(),
+    Before = erlang:monotonic_time(millisecond),
+    {follower, Restarted} = server_restart(Config),
+    ?assert(Restarted#raft_state.quorum_epoch_ts >= Before + 120_000),
+    ?assert(Restarted#raft_state.quorum_epoch_ts =< erlang:monotonic_time(millisecond) + 120_000),
     Now = erlang:monotonic_time(millisecond),
     {follower, _} = server_replace_state(fun({State, Data}) ->
-        {State, Data#raft_state{server_start_ts = Now - 90_000}}
+        {State, Data#raft_state{quorum_epoch_ts = Now + 30_000}}
     end),
     {follower, _, {error, rejected}} = server_call(?TRIGGER_ELECTION_COMMAND(current)),
     {follower, StartupGuarded} = server_cast(?REQUEST_VOTE_RPC(3, Name, node3, normal, 100, 2)),
@@ -1651,16 +1667,21 @@ startup_grace_floor(Config) ->
         {table_overrides, #{Table => 0}, 120_000}
     ),
     {follower, _} = server_start_and_bootstrap(100, 2, Config),
+    ok = server_stop_only_server(),
+    Before = erlang:monotonic_time(millisecond),
+    {follower, Restarted} = server_restart(Config),
+    ?assert(Restarted#raft_state.quorum_epoch_ts >= Before + 60_000),
+    ?assert(Restarted#raft_state.quorum_epoch_ts =< erlang:monotonic_time(millisecond) + 60_000),
     Now = erlang:monotonic_time(millisecond),
     {follower, _} = server_replace_state(fun({State, Data}) ->
-        {State, Data#raft_state{server_start_ts = Now - 30_000}}
+        {State, Data#raft_state{quorum_epoch_ts = Now + 30_000}}
     end),
     {follower, _, {error, rejected}} = server_call(?TRIGGER_ELECTION_COMMAND(current)),
     {follower, Guarded} = server_cast(?REQUEST_VOTE_RPC(3, Name, node3, normal, 100, 2)),
     ?assertEqual(2, Guarded#raft_state.current_term),
     ?assertCast(Name, node3, ?VOTE_RPC(3, Name, Node, false, _)),
     {follower, _} = server_replace_state(fun({State, Data}) ->
-        {State, Data#raft_state{server_start_ts = Now - 90_000}}
+        {State, Data#raft_state{quorum_epoch_ts = Now - 30_000}}
     end),
     {candidate, Voting, ok} = server_call(?TRIGGER_ELECTION_COMMAND(current)),
     ?assertEqual(3, Voting#raft_state.current_term),
@@ -1679,19 +1700,18 @@ single_member_startup_guard(Config) ->
     {candidate, Startup} = server_restart(Config),
     ?assertEqual(2, Startup#raft_state.current_term),
     ?assertEqual(Node, Startup#raft_state.voted_for),
-    ?assert(is_integer(Startup#raft_state.server_start_ts)),
+    ?assertEqual(undefined, Startup#raft_state.quorum_epoch_ts),
     ?assertEqual(undefined, Startup#raft_state.leader_quorum_ts),
     ?assertEqual(undefined, Startup#raft_state.leader_commit_index_ts),
     ?assertCast(Name, Node, ?VOTE_RPC(2, Name, Node, true, _)),
 
-    {candidate, Startup} = server_cast(?REQUEST_VOTE_RPC(3, Name, node2, normal, 2, 1, 777)),
+    {leader, Ready} = server_cast(?VOTE_RPC(2, Name, Node, true)),
+    {leader, Ready} = server_cast(?REQUEST_VOTE_RPC(3, Name, node2, normal, 2, 1, 777)),
     ?assertCast(Name, node2, ?VOTE_RPC(3, Name, Node, false, 777)),
     Ref = make_ref(),
-    {candidate, Startup} = server_cast(?REQUEST_PRE_VOTE_RPC(3, Name, node2, Ref)),
+    {leader, Ready} = server_cast(?REQUEST_PRE_VOTE_RPC(3, Name, node2, Ref)),
     ?assertCast(Name, node2, ?PRE_VOTE_RPC(2, Name, Node, Ref, false, _, _)),
-
-    {leader, Ready} = server_cast(?VOTE_RPC(2, Name, Node, true)),
-    ?assertEqual(Startup#raft_state.server_start_ts, Ready#raft_state.server_start_ts),
+    ?assertEqual(Startup#raft_state.quorum_epoch_ts, Ready#raft_state.quorum_epoch_ts),
     ?assertEqual(false, wa_raft_info:get_stale(?SERVER_TABLE(Config), ?SERVER_PARTITION(Config))),
     {follower, _, ok} = server_call(?RESIGN_COMMAND),
     {follower, Guarded, {error, rejected}} = server_call(?TRIGGER_ELECTION_COMMAND(current)),
@@ -1712,6 +1732,9 @@ single_full_member_with_witness_startup_guard(Config) ->
     Witness = #raft_identity{name = Name, node = node2},
     Membership = wa_raft_server:make_config([Self, Witness], [Witness]),
     {follower, _} = server_start_and_bootstrap(1, 1, Membership, Config),
+    ok = server_stop_only_server(),
+    {follower, Restarted} = server_restart(Config),
+    ?assert(is_integer(Restarted#raft_state.quorum_epoch_ts)),
     {follower, Guarded, {error, rejected}} = server_call(?TRIGGER_ELECTION_COMMAND(current)),
     ?assertEqual(1, Guarded#raft_state.current_term),
     ?assertEqual(undefined, Guarded#raft_state.voted_for),
@@ -3690,9 +3713,12 @@ read_lease_handover_timeout_rearms(Config) ->
         ?assertEqual(undefined, State2#raft_state.handover),
         ?assertEqual(pending_reconfirmation, State2#raft_state.handover_lease_state),
         ?assertEqual(#{}, State2#raft_state.heartbeat_reply_ts),
+        ?assert(is_integer(State2#raft_state.quorum_epoch_ts)),
+        server_replace_state(fun({SN, S}) ->
+            {SN, S#raft_state{quorum_epoch_ts = erlang:monotonic_time(millisecond) - 1}}
+        end),
 
-        %% A fresh quorum of heartbeat replies flips the state back to
-        %% unaffected.
+        %% Legacy replies retain arrival-time fallback for rolling compatibility.
         {leader, _} =
             server_cast(?APPEND_ENTRIES_RESPONSE_RPC(Term, Name, node2, 1, true, 1, 1)),
         {leader, State3} =
@@ -4418,6 +4444,96 @@ handover_ack_newer_term(Config) ->
     {follower, _} = server_cast(?HANDOVER_PROCEEDING_RESPONSE_RPC(3, Name, node2, Ref)),
     {follower, _} = server_cast(?HANDOVER_PROCEEDING_RESPONSE_RPC(4, Name, node2, Ref)),
     ?assertNotCast(_, _, ?REQUEST_VOTE_RPC(_, _, _, _, _, _, _), 0),
+    ok = server_stop().
+
+-spec quorum_epoch_bootstrap(Config :: ct_suite:ct_config()) -> ok.
+quorum_epoch_bootstrap(Config) ->
+    Name = ?SERVER_NAME(Config),
+    {follower, Fresh} = server_start_and_bootstrap(100, 2, Config),
+    ?assertEqual(undefined, Fresh#raft_state.quorum_epoch_ts),
+    {candidate, _, ok} = server_call(?TRIGGER_ELECTION_COMMAND(current)),
+    ok = server_stop_only_server(),
+    Before = erlang:monotonic_time(millisecond),
+    {follower, Restarted} = server_restart(Config),
+    Grace = max(
+        ?RAFT_STARTUP_GRACE_PERIOD_MS(?RAFT_APPLICATION, ?SERVER_TABLE(Config)),
+        ?RAFT_ELECTION_TIMEOUT_MIN(?RAFT_APPLICATION, ?SERVER_TABLE(Config))
+    ),
+    ?assert(Restarted#raft_state.quorum_epoch_ts >= Before + Grace),
+    ?assert(Restarted#raft_state.quorum_epoch_ts =< erlang:monotonic_time(millisecond) + Grace),
+    {follower, Guarded} = server_cast(?REQUEST_VOTE_RPC(4, Name, node2, normal, 100, 2)),
+    ?assertEqual(3, Guarded#raft_state.current_term),
+    ok = server_stop().
+
+-spec handover_epoch_fence(Config :: ct_suite:ct_config()) -> ok.
+handover_epoch_fence(Config) ->
+    ok = set_lease_ms(10_000),
+    Node = node(),
+    {leader, Name, Term, _} = setup_leader_with_quorum(Config),
+    {leader, #raft_state{handover = {node2, Ref, _}}, {ok, node2}} = server_call(?HANDOVER_COMMAND(node2)),
+    ?assertCast(Name, node2, ?HANDOVER_RPC(Term, Name, Node, Ref, _, _, _, true)),
+    server_replace_state(fun({SN, S}) ->
+        {SN, S#raft_state{handover = {node2, Ref, erlang:monotonic_time(millisecond) - 1}}}
+    end),
+    Before = erlang:monotonic_time(millisecond),
+    {leader, TimedOut} = server_invoke(state_timeout, heartbeat),
+    ?assert(TimedOut#raft_state.quorum_epoch_ts >= Before),
+    ?assert(TimedOut#raft_state.quorum_epoch_ts =< erlang:monotonic_time(millisecond)),
+    Cutoff = erlang:monotonic_time(millisecond) - 1_000,
+    server_replace_state(fun({SN, S}) -> {SN, S#raft_state{quorum_epoch_ts = Cutoff}} end),
+    {leader, OldReply} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(Term, Name, node2, 0, true, 1, 0, Cutoff - 1)),
+    ?assertEqual(#{}, OldReply#raft_state.heartbeat_reply_ts),
+    ?assertEqual(1, maps:get(node2, OldReply#raft_state.match_indices)),
+    {leader, BoundaryReply} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(Term, Name, node3, 0, true, 1, 0, Cutoff)),
+    ?assertEqual(#{}, BoundaryReply#raft_state.heartbeat_reply_ts),
+    ?assertEqual(pending_reconfirmation, BoundaryReply#raft_state.handover_lease_state),
+    {leader, Partial} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(Term, Name, node2, 0, true, 1, 0, Cutoff + 1)),
+    ?assertEqual(pending_reconfirmation, Partial#raft_state.handover_lease_state),
+    {leader, Mixed} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(Term, Name, node3, 0, false, 1, 0, Cutoff - 1)),
+    ?assertEqual(false, maps:is_key(node3, Mixed#raft_state.heartbeat_reply_ts)),
+    ?assertEqual(pending_reconfirmation, Mixed#raft_state.handover_lease_state),
+    {leader, Reconfirmed} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(Term, Name, node3, 0, true, 1, 0, Cutoff + 2)),
+    ?assertEqual(unaffected, Reconfirmed#raft_state.handover_lease_state),
+    ?assertEqual(Cutoff + 1, Reconfirmed#raft_state.leader_quorum_ts),
+    Queues = ?SERVER_QUEUES(Config),
+    ?assert(Queues =/= undefined),
+    ReadRef = make_ref(),
+    ok = wa_raft_queue:reserve_read(Queues),
+    {leader, _} = server_cast(?READ_COMMAND(?FROM(ReadRef), noop, undefined)),
+    ?assertNot(proplists:get_bool(pending_read, wa_raft_server:status(Name))),
+    {leader, Replayed} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(Term, Name, node2, 0, true, 1, 0, Cutoff)),
+    ?assertEqual(Cutoff + 1, maps:get(node2, Replayed#raft_state.heartbeat_reply_ts)),
+    {leader, #raft_state{handover = {node2, SecondRef, _}}, {ok, node2}} = server_call(?HANDOVER_COMMAND(node2)),
+    server_replace_state(fun({SN, S}) ->
+        {SN, S#raft_state{handover = {node2, SecondRef, erlang:monotonic_time(millisecond) - 1}}}
+    end),
+    {leader, SecondTimeout} = server_invoke(state_timeout, heartbeat),
+    ?assert(SecondTimeout#raft_state.quorum_epoch_ts > Cutoff),
+    {leader, OldRound} = server_cast(?APPEND_ENTRIES_RESPONSE_RPC(Term, Name, node2, 0, true, 1, 0, Cutoff + 1)),
+    ?assertEqual(pending_reconfirmation, OldRound#raft_state.handover_lease_state),
+    ?assertEqual(#{}, OldRound#raft_state.heartbeat_reply_ts),
+    ok = server_stop().
+
+-spec read_lease_epoch_seed(Config :: ct_suite:ct_config()) -> ok.
+read_lease_epoch_seed(Config) ->
+    ok = set_lease_ms(10_000),
+    {leader, Name, _, _} = setup_leader_with_quorum(Config),
+    EpochTs = erlang:monotonic_time(millisecond) + 60_000,
+    server_replace_state(fun({SN, S}) ->
+        {SN, S#raft_state{quorum_epoch_ts = EpochTs}}
+    end),
+    Ref = make_ref(),
+    Queues = ?SERVER_QUEUES(Config),
+    ?assert(Queues =/= undefined),
+    ok = wa_raft_queue:reserve_read(Queues),
+    {leader, _} = server_cast(?READ_COMMAND(?FROM(Ref), noop, undefined)),
+    ?assert(proplists:get_bool(pending_read, wa_raft_server:status(Name))),
+    {leader, #raft_state{handover = {node2, HandoverRef, _}}, {ok, node2}} = server_call(?HANDOVER_COMMAND(node2)),
+    server_replace_state(fun({SN, S}) ->
+        {SN, S#raft_state{handover = {node2, HandoverRef, erlang:monotonic_time(millisecond) - 1}}}
+    end),
+    {leader, TimedOut} = server_invoke(state_timeout, heartbeat),
+    ?assertEqual(EpochTs, TimedOut#raft_state.quorum_epoch_ts),
     ok = server_stop().
 
 -spec handover_witness(Config :: ct_suite:ct_config()) -> ok.

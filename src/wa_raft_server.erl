@@ -773,7 +773,6 @@ init(
         commit_index = Last#raft_log_pos.index,
         last_applied = Last#raft_log_pos.index,
         current_term = Last#raft_log_pos.term,
-        server_start_ts = LocalMTimeMs,
         state_start_ts = LocalMTimeMs
     },
     Data1 = load_config(Data0),
@@ -785,13 +784,22 @@ init(
         _            -> Data1
     end,
 
-    CurrentTerm = Data2#raft_state.current_term,
-    InitialState = initial_state(Data2),
+    EpochTs = case Data2#raft_state.cached_config of
+        undefined -> undefined;
+        _ ->
+            case is_single_member(Self, config(Data2)) of
+                true -> undefined;
+                false -> LocalMTimeMs + startup_grace(Data2)
+            end
+    end,
+    Data3 = Data2#raft_state{quorum_epoch_ts = EpochTs},
+    CurrentTerm = Data3#raft_state.current_term,
+    InitialState = initial_state(Data3),
 
     wa_raft_info:set_current_term_info(Table, Partition, CurrentTerm, undefined, undefined),
     wa_raft_info:set_status(Table, Partition, InitialState, false, true, true),
 
-    {ok, InitialState, Data2}.
+    {ok, InitialState, Data3}.
 
 -spec callback_mode() -> gen_statem:callback_mode_result().
 callback_mode() ->
@@ -891,7 +899,7 @@ handle_rpc_impl(Type, _, ?REQUEST_PRE_VOTE, _, Sender, Payload, State, Data) ->
 %%                   a heartbeat. (4.2.3)
 handle_rpc_impl(Type, Event, ?REQUEST_VOTE, Term, Sender, Payload, State, #raft_state{table = Table} = Data) when is_tuple(Payload), element(1, Payload) =:= normal ->
     LocalMTimeMs = erlang:monotonic_time(millisecond),
-    case leader_contact_expired(LocalMTimeMs, Data) andalso startup_holdoff_expired(LocalMTimeMs, Data) of
+    case leader_contact_expired(LocalMTimeMs, Data) andalso quorum_epoch_elapsed(LocalMTimeMs, Data) of
         true ->
             % Neither startup nor recent leader contact still protects this replica.
             % Continue the vote request with the special 'allowed' election type.
@@ -902,9 +910,9 @@ handle_rpc_impl(Type, Event, ?REQUEST_VOTE, Term, Sender, Payload, State, #raft_
                 State,
                 Data,
                 "rejecting normal vote request from ~p because election protection is active "
-                "(leader delay ~p ms, election grace ~p ms, startup delay ~p ms, startup grace ~p ms).",
+                "(leader delay ~p ms, election grace ~p ms, quorum epoch ~p ms, local time ~p ms).",
                 [Sender, leader_delay(LocalMTimeMs, Data), ?RAFT_ELECTION_TIMEOUT_MIN(Data#raft_state.application, Table),
-                 timestamp_delay(LocalMTimeMs, Data#raft_state.server_start_ts), startup_grace(Data)]
+                 Data#raft_state.quorum_epoch_ts, LocalMTimeMs]
             ),
             % For forwards and backwards compatibility, attempt to extract the timestamp to
             % echo back to the sender.
@@ -1363,15 +1371,16 @@ leader(state_timeout = Type, Event, #raft_state{handover = {Peer, _, Timeout}} =
     case LocalMTimeMs > Timeout of
         true ->
             ?SERVER_LOG_NOTICE(State, "handover to ~0p times out.", [Peer]),
-            %% On timeout, the target's state is unknown and pre-timeout
-            %% ACKs may have come from peers that subsequently voted for the
-            %% target in T+1. Force a fresh post-timeout quorum round by
-            %% clearing `heartbeat_reply_ts` and holding the lease off in
-            %% `pending_reconfirmation` until `update_quorum_ts` produces a
-            %% new quorum.
+            %% Timestamped in-flight replies must not reconfirm a lease unless
+            %% their requests originated after the timeout was observed.
+            EpochTs = case State#raft_state.quorum_epoch_ts of
+                undefined -> LocalMTimeMs;
+                PreviousEpoch -> max(PreviousEpoch, LocalMTimeMs)
+            end,
             {keep_state, State#raft_state{
                 handover = undefined,
                 handover_lease_state = pending_reconfirmation,
+                quorum_epoch_ts = EpochTs,
                 heartbeat_reply_ts = #{}
             }, {next_event, Type, Event}};
         false ->
@@ -1602,7 +1611,10 @@ leader(
                             },
                             case send_rpc(
                                 ?IDENTITY_REQUIRES_MIGRATION(Name, Peer),
-                                ?HANDOVER(Ref, PrevLogIndex, PrevLogTerm, LogEntries),
+                                case ?RAFT_LEADER_READ_LEASE_MS(App, Table) > 0 of
+                                    true -> ?HANDOVER(Ref, PrevLogIndex, PrevLogTerm, LogEntries, true);
+                                    false -> ?HANDOVER(Ref, PrevLogIndex, PrevLogTerm, LogEntries)
+                                end,
                                 State1
                             ) of
                                 ok ->
@@ -3323,9 +3335,8 @@ candidate_eligible(#raft_state{application = App} = Data) ->
         andalso election_allowed(LocalMTimeMs, normal, Data).
 
 -spec election_allowed(LocalMTimeMs :: integer(), ElectionType :: election_type(), Data :: #raft_state{}) -> boolean().
-election_allowed(LocalMTimeMs, normal, #raft_state{self = Self} = Data) ->
-    leader_contact_expired(LocalMTimeMs, Data) andalso
-        (is_single_member(Self, config(Data)) orelse startup_holdoff_expired(LocalMTimeMs, Data));
+election_allowed(LocalMTimeMs, normal, Data) ->
+    leader_contact_expired(LocalMTimeMs, Data) andalso quorum_epoch_elapsed(LocalMTimeMs, Data);
 election_allowed(_, _, _) ->
     true.
 
@@ -4195,7 +4206,7 @@ handle_request_pre_vote(
     Index = wa_raft_log:last_index(View),
     {ok, Term} = wa_raft_log:term(View, Index),
     LocalMTimeMs = erlang:monotonic_time(millisecond),
-    Allowed = leader_contact_expired(LocalMTimeMs, Data) andalso startup_holdoff_expired(LocalMTimeMs, Data),
+    Allowed = leader_contact_expired(LocalMTimeMs, Data) andalso quorum_epoch_elapsed(LocalMTimeMs, Data),
     send_rpc(Candidate, ?PRE_VOTE(Ref, Allowed, Index, Term), Data),
     keep_state_and_data.
 
@@ -4371,9 +4382,14 @@ update_heartbeat_reply_ts(Peer, LeaderMTimeMs, #raft_state{heartbeat_reply_ts = 
         undefined -> LocalMTimeMs;
         _         -> LeaderMTimeMs
     end,
-    NewHeartbeatReply = HeartbeatReply#{Peer => EffectiveTimestamp},
-    NewData = Data#raft_state{heartbeat_reply_ts = NewHeartbeatReply},
-    update_quorum_ts(LocalMTimeMs, NewData).
+    case quorum_epoch_elapsed(EffectiveTimestamp, Data) of
+        true ->
+            NewHeartbeatReply = HeartbeatReply#{Peer => EffectiveTimestamp},
+            NewData = Data#raft_state{heartbeat_reply_ts = NewHeartbeatReply},
+            update_quorum_ts(LocalMTimeMs, NewData);
+        false ->
+            Data
+    end.
 
 %% Recompute the quorum timestamp from the current heartbeat reply timestamps.
 -spec update_quorum_ts(Data :: #raft_state{}) -> #raft_state{}.
@@ -4388,16 +4404,17 @@ update_quorum_ts(Data) ->
 update_quorum_ts(LocalMTimeMs, #raft_state{self = #raft_identity{node = Node}, heartbeat_reply_ts = HeartbeatReply} = Data) ->
     case compute_member_quorum(HeartbeatReply#{Node => LocalMTimeMs}, config(Data)) of
         {quorum, QuorumTs} ->
-            %% A successful quorum computation after a handover-timeout
-            %% clears the `pending_reconfirmation` hold. `heartbeat_reply_ts`
-            %% was reset on timeout, so any quorum reached here is
-            %% structurally post-timeout.
-            NewData = Data#raft_state{leader_quorum_ts = QuorumTs},
-            case NewData#raft_state.handover_lease_state of
-                pending_reconfirmation ->
-                    NewData#raft_state{handover_lease_state = unaffected};
-                _ ->
-                    NewData
+            case quorum_epoch_elapsed(QuorumTs, Data) of
+                true ->
+                    NewData = Data#raft_state{leader_quorum_ts = QuorumTs},
+                    case NewData#raft_state.handover_lease_state of
+                        pending_reconfirmation ->
+                            NewData#raft_state{handover_lease_state = unaffected};
+                        _ ->
+                            NewData
+                    end;
+                false ->
+                    Data
             end;
         _ ->
             Data
@@ -4410,7 +4427,7 @@ update_quorum_ts(LocalMTimeMs, #raft_state{self = #raft_identity{node = Node}, h
 %% `update_quorum_ts/2`); everything else is a purely local invariant check.
 %% Also records the age of `leader_quorum_ts` for sizing observability.
 -spec try_lease_read(ReadIndex :: wa_raft_log:log_index(), Data :: #raft_state{}) ->
-    hit | {miss, handover | pending_reconfirmation | not_current_term | no_quorum_ts | stale | not_applied | disabled}.
+    hit | {miss, handover | pending_reconfirmation | quorum_epoch | not_current_term | no_quorum_ts | stale | not_applied | disabled}.
 try_lease_read(ReadIndex, #raft_state{
     application = App,
     table = Table,
@@ -4420,8 +4437,12 @@ try_lease_read(ReadIndex, #raft_state{
     last_applied = LastApplied,
     leader_quorum_ts = LastQuorumTs,
     first_current_term_log_index = FirstCurrentTermLogIndex
-}) ->
+} = Data) ->
     LeaseMs = ?RAFT_LEADER_READ_LEASE_MS(App, Table),
+    EpochReady = case LastQuorumTs of
+        undefined -> false;
+        _ -> quorum_epoch_elapsed(LastQuorumTs, Data)
+    end,
     if
         LeaseMs =< 0 ->
             {miss, disabled};
@@ -4435,6 +4456,8 @@ try_lease_read(ReadIndex, #raft_state{
             {miss, not_current_term};
         LastQuorumTs =:= undefined ->
             {miss, no_quorum_ts};
+        not EpochReady ->
+            {miss, quorum_epoch};
         LastApplied < ReadIndex ->
             {miss, not_applied};
         true ->
@@ -4608,9 +4631,11 @@ elapsed_since(undefined, _) -> unknown;
 elapsed_since(_, undefined) -> unknown;
 elapsed_since(Now, Then) -> Now - Then.
 
--spec startup_holdoff_expired(LocalMTimeMs :: integer(), Data :: #raft_state{}) -> boolean().
-startup_holdoff_expired(LocalMTimeMs, #raft_state{server_start_ts = ServerStartTs} = Data) ->
-    timestamp_delay(LocalMTimeMs, ServerStartTs) > startup_grace(Data).
+-spec quorum_epoch_elapsed(LocalMTimeMs :: integer(), Data :: #raft_state{}) -> boolean().
+quorum_epoch_elapsed(_, #raft_state{quorum_epoch_ts = undefined}) ->
+    true;
+quorum_epoch_elapsed(LocalMTimeMs, #raft_state{quorum_epoch_ts = EpochTs}) ->
+    LocalMTimeMs > EpochTs.
 
 -spec leader_contact_expired(LocalMTimeMs :: integer(), Data :: #raft_state{}) -> boolean().
 leader_contact_expired(LocalMTimeMs, #raft_state{application = App, table = Table} = Data) ->

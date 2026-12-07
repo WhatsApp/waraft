@@ -531,9 +531,9 @@
     %% The leader of the current RAFT term if known
     leader :: undefined | #raft_identity{},
 
-    %% Startup is not leader-liveness evidence, but lost pre-restart promises
-    %% must expire before this server supports a normal election.
-    server_start_ts :: undefined | integer(),
+    %% Quorum freshness timestamps must exceed this boundary. It can be in the
+    %% future during startup and advances on ambiguous handover termination.
+    quorum_epoch_ts :: undefined | integer(),
     %% The timestamp (milliseconds monotonic clock) that the current state of
     %% this RAFT replica was reached
     state_start_ts :: non_neg_integer(),
