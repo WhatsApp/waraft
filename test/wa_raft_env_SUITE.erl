@@ -17,7 +17,8 @@ Configuration precedence and table overrides in `wa_raft_env`.
     table_overrides/1,
     hierarchical_table_overrides/1,
     sparse_global_table_overrides/1,
-    partition_provider/1
+    partition_provider/1,
+    election_weight/1
 ]).
 
 -include_lib("wa_raft/include/wa_raft.hrl").
@@ -29,7 +30,8 @@ all() ->
         table_overrides,
         hierarchical_table_overrides,
         sparse_global_table_overrides,
-        partition_provider
+        partition_provider,
+        election_weight
     ].
 
 global_fallback(_Config) ->
@@ -141,6 +143,31 @@ partition_provider(Config) ->
                 table => env_test, partition => 2, transport_module => wa_raft_dist_transport
             }),
             wa_raft_dist_transport = Explicit#raft_options.transport_module,
+            ok
+        end
+    ).
+
+election_weight(_Config) ->
+    with_env(
+        [{wa_raft, ?RAFT_ELECTION_WEIGHT, undefined}],
+        fun() ->
+            ?RAFT_ELECTION_DEFAULT_WEIGHT = wa_raft_env:election_weight([]),
+            ?RAFT_ELECTION_DEFAULT_WEIGHT = wa_raft_env:election_weight(wa_raft_env_test_missing),
+            ok
+        end
+    ),
+    with_env(
+        [{wa_raft, ?RAFT_ELECTION_WEIGHT, 5}],
+        fun() ->
+            5 = wa_raft_env:election_weight([]),
+            5 = wa_raft_env:election_weight(wa_raft_env_test_missing),
+            try
+                wa_raft_env:set_election_weight_override(wa_raft_env_test_missing, 0),
+                0 = wa_raft_env:election_weight(wa_raft_env_test_missing),
+                0 = wa_raft_env:election_weight([wa_raft_env_test_missing])
+            after
+                persistent_term:erase({wa_raft_env, election_weight, wa_raft_env_test_missing})
+            end,
             ok
         end
     ).

@@ -48,13 +48,20 @@ database_path(Scope) ->
 -spec election_weight(Scope :: scope()) -> Weight :: non_neg_integer().
 election_weight(Scope) ->
     Apps = search_apps(Scope),
-    case persistent_term:get(?ELECTION_WEIGHT_OVERRIDE(hd(Apps)), undefined) of
+    Override =
+        case Apps of
+            [App | _] -> persistent_term:get(?ELECTION_WEIGHT_OVERRIDE(App), undefined);
+            [] when is_atom(Scope) -> persistent_term:get(?ELECTION_WEIGHT_OVERRIDE(Scope), undefined);
+            [] -> undefined
+        end,
+    case Override of
         undefined ->
             case get_env_impl(Apps, ?RAFT_ELECTION_WEIGHT, app) of
                 undefined -> ?RAFT_ELECTION_DEFAULT_WEIGHT;
                 {ok, Weight} -> Weight
             end;
-        Weight    -> Weight
+        Weight ->
+            Weight
     end.
 
 -spec set_election_weight_override(App :: atom(), Weight :: non_neg_integer()) -> ok.
