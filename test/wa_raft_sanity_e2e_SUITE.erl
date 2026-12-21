@@ -144,29 +144,13 @@ write_batch(Node, From, To, ValueDelta) ->
 check_batch(Node, From, To, ValueDelta) ->
     [
         begin
-            Value = read_with_retry(Node, Key, 10),
+            {ok, Value} = wa_raft_test_helper:read(Node, Key),
             ?assertEqual(Key + ValueDelta, Value, Node)
         end
      || Key <- lists:seq(From, To)
     ],
     ct:print("Verified ok ~p-~p on ~p", [From, To, Node]),
     ok.
-
--spec read_with_retry(Node :: node(), Key :: integer(), Retries :: non_neg_integer()) -> term().
-read_with_retry(Node, Key, 0) ->
-    {ok, Value} = wa_raft_test_helper:read(Node, Key),
-    Value;
-read_with_retry(Node, Key, Retries) ->
-    case wa_raft_test_helper:read(Node, Key) of
-        {ok, Value} ->
-            Value;
-        {error, {stale, _}} ->
-            ct:sleep(500),
-            read_with_retry(Node, Key, Retries - 1);
-        Other ->
-            {ok, Value} = Other,
-            Value
-    end.
 
 -spec check_data(
     Node :: node(), ExpectedLastApplied :: integer(), From :: integer(), To :: integer(), ValueDelta :: integer()
@@ -196,6 +180,7 @@ wait_for_impl(Predicate, Epoch) ->
                 true ->
                     ok;
                 false ->
+                    % elp:ignore WA019 (no_sleep) wa_raft has no follower apply or election notification hook
                     ct:sleep(?STATUS_CHECK_INTERVAL_MS),
                     wait_for_impl(Predicate, Epoch)
             end

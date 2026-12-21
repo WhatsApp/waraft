@@ -115,6 +115,7 @@ wait_for_node(Node) ->
         true ->
             ok;
         false ->
+            % elp:ignore WA019 (no_sleep) wa_raft_info liveness and staleness flags are ETS-polled without a subscription hook
             ct:sleep(10),
             wait_for_node(Node)
     end.
@@ -156,13 +157,12 @@ wait_for_ready(Config) ->
     [wait_for_node(Node) || Node <- Nodes],
     ok.
 
--spec get_leader(Config :: ct_suite:ct_config()) -> Leader :: node() | undefined.
+-spec get_leader(Config :: ct_suite:ct_config()) -> Leader :: node().
 get_leader(Config) ->
     Node = hd(proplists:get_value(nodes, Config)),
     case erpc:call(Node, wa_raft_info, get_leader, [?TABLE, ?PARTITION]) of
         undefined ->
-            ct:sleep(100),
-            get_leader(Config);
+            ct:fail({no_leader, Node});
         Leader ->
             Leader
     end.
