@@ -113,7 +113,78 @@ ok
 
 The `wa_raft` application starts services shared by all partitions. A host application owns a `wa_raft_sup` supervisor, and each partition runs a one-for-all process tree containing its queue, storage, log, Raft server, client acceptor, and transport cleanup worker. Applications submit reads and commits through `wa_raft_acceptor`, perform membership and lifecycle operations through `wa_raft_server`, and use `wa_raft_info` for local leader and health lookups.
 
-A multi-node deployment starts the same partition on every participating node, installs the same membership configuration on each replica, and then triggers an election. The [key-value store example](./examples/kvstore) illustrates partition routing and the storage callbacks; it is a teaching example rather than a production-ready distributed database.
+### Multi-node cluster
+
+The following walkthrough bootstraps a three-node cluster for partition 1 of table `test` using the non-durable ETS providers. It follows the same sequence used in `test/wa_raft_cluster_test_helper.erl`: start the partition on every replica, install the same membership configuration on each replica, and then trigger an election.
+
+Start three distributed Erlang nodes with a shared cookie in separate terminals:
+
+```shell
+rebar3 shell --sname node1 --setcookie waraft_demo
+rebar3 shell --sname node2 --setcookie waraft_demo
+rebar3 shell --sname node3 --setcookie waraft_demo
+```
+
+From the `node1` shell, connect the nodes, start `wa_raft` and partition 1 on every node, bootstrap the identical initial configuration, and elect a leader:
+
+```erlang
+% Load the WARaft records used below and connect all participating nodes.
+rr(wa_raft_server).
+{ok, Host} = inet:gethostname().
+Nodes = [list_to_atom(Name ++ "@" ++ Host) || Name <- ["node1", "node2", "node3"]].
+[pong = net_adm:ping(N) || N <- Nodes].
+
+% Start wa_raft, configure a unique data directory per node, and start
+% partition 1 under a wa_raft_sup supervisor on each node.
+SetupNode = fun(Node) ->
+    {ok, _} = erpc:call(Node, application, ensure_all_started, [wa_raft]),
+    DbDir = filename:join(
+        "/tmp",
+        "wa_raft_demo_" ++ atom_to_list(Node) ++ "_" ++
+            integer_to_list(erlang:system_time(microsecond))
+    ),
+    ok = erpc:call(Node, application, set_env, [test_app, raft_database, DbDir]),
+    {ok, RaftSup} = erpc:call(
+        Node,
+        supervisor,
+        start_child,
+        [kernel_sup, wa_raft_sup:child_spec(test_app, [])]
+    ),
+    {ok, _} = erpc:call(
+        Node,
+        wa_raft_sup,
+        start_partition,
+        [RaftSup, #{table => test, partition => 1}]
+    ),
+    ok
+end.
+[ok = SetupNode(N) || N <- Nodes].
+
+% Build one shared membership configuration and bootstrap every replica at the
+% same log position. Replicas remain stalled until bootstrapped.
+Server = wa_raft_server:default_name(test, 1).
+Members = [#raft_identity{name = Server, node = N} || N <- Nodes].
+Config = wa_raft_server:make_config(Members).
+Position = #raft_log_pos{index = 1, term = 1}.
+[ok = wa_raft_server:bootstrap({Server, N}, Position, Config, #{}) || N <- Nodes].
+
+% Trigger an election (or wait for an election timeout), then locate the leader.
+% If get_leader/2 briefly returns undefined, retry after the election finishes.
+wa_raft_server:trigger_election({Server, hd(Nodes)}).
+Leader = erpc:call(hd(Nodes), wa_raft_info, get_leader, [test, 1]).
+
+% Commit a write and perform a strongly consistent read through the leader.
+Acceptor = wa_raft_acceptor:default_name(test, 1).
+ok = wa_raft_acceptor:commit(
+    {Acceptor, Leader},
+    {make_ref(), {write, test, key, 1000}}
+).
+{ok, 1000} = wa_raft_acceptor:read({Acceptor, Leader}, {read, test, key}).
+```
+
+> **Note:** `wa_raft_server:adjust_membership/3` (`add`, `add_witness`, `remove`, `remove_witness`) updates an *already bootstrapped* cluster via the leader; it cannot be used to initialize replicas that are still `stalled`.
+
+The [key-value store example](./examples/kvstore) illustrates partition routing and the storage callbacks; it is a teaching example rather than a production-ready distributed database.
 
 ## Configuration
 
