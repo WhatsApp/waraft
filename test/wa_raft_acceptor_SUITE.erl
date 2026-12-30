@@ -139,8 +139,6 @@ commit(Config) ->
 
 -spec commit_error_apply_queue_full(Config :: ct_suite:ct_config()) -> ok.
 commit_error_apply_queue_full(Config) ->
-    meck:new(wa_raft_server, [passthrough]),
-
     Options = get_raft_options(),
     {ok, QueuePid} = wa_raft_queue:start_link(Options),
     {ok, StoragePid} = wa_raft_storage:start_link(Options),
@@ -161,8 +159,6 @@ commit_error_apply_queue_full(Config) ->
 
 -spec commit_error_commit_queue_full(Config :: ct_suite:ct_config()) -> ok.
 commit_error_commit_queue_full(Config) ->
-    meck:new(wa_raft_server, [passthrough]),
-
     Options = get_raft_options(),
     {ok, QueuePid} = wa_raft_queue:start_link(Options),
     {ok, StoragePid} = wa_raft_storage:start_link(Options),
@@ -281,8 +277,6 @@ strong_read_late_reply(Config) ->
 
 -spec strong_read_apply_queue_full(Config :: ct_suite:ct_config()) -> ok.
 strong_read_apply_queue_full(Config) ->
-    meck:new(wa_raft_server, [passthrough]),
-
     Options = get_raft_options(),
     {ok, QueuePid} = wa_raft_queue:start_link(Options),
     {ok, StoragePid} = wa_raft_storage:start_link(Options),
@@ -301,8 +295,6 @@ strong_read_apply_queue_full(Config) ->
 
 -spec strong_read_read_queue_full(Config :: ct_suite:ct_config()) -> ok.
 strong_read_read_queue_full(Config) ->
-    meck:new(wa_raft_server, [passthrough]),
-
     Options = get_raft_options(),
     {ok, QueuePid} = wa_raft_queue:start_link(Options),
     {ok, StoragePid} = wa_raft_storage:start_link(Options),
