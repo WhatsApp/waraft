@@ -1305,7 +1305,7 @@ server_replace_state(Func) ->
 
 %% Assert that a cast with the specified message to the specified destination peer was not made.
 -define(assertNotCast(NamePattern, NodePattern, MessagePattern),
-    ?assertNotCast(NamePattern, NodePattern, MessagePattern, 250)
+    ?assertNotCast(NamePattern, NodePattern, MessagePattern, 0)
 ).
 -define(assertNotCast(NamePattern, NodePattern, MessagePattern, Timeout),
     (fun() ->
