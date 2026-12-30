@@ -239,7 +239,14 @@ may_accept_asks_transport_provider(_Config) ->
         % A follower without a free slot answers before asking the provider.
         ok = application:set_env(wa_raft, raft_max_incoming_snapshot_transfers, 0),
         ?assertEqual({error, receiver_overloaded}, wa_raft_transport:may_accept(node(), ?PRECHECK_META(false), 1000)),
-        ?assertEqual(timeout, receive_message()),
+        ?assertEqual(
+            timeout,
+            receive
+                Message -> Message
+            after 0 ->
+                timeout
+            end
+        ),
         ok = gen_server:stop(Transport)
     after
         application:unset_env(wa_raft, raft_max_incoming_snapshot_transfers),
